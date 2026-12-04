@@ -1,4 +1,3 @@
-//! Write a complete replacement beside the destination before renaming it.
 use crate::Result;
 #[cfg(target_os = "linux")]
 use rustix::fs as rustix_fs;
@@ -21,11 +20,8 @@ impl Drop for Temporary {
         if self.renamed {
             return;
         }
-        // Windows refuses to remove a readonly file, including a replacement
-        // that inherited readonly permissions from its destination.
         #[cfg(windows)]
-        // Windows-only: this clears the readonly attribute, not Unix world-write bits.
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears readonly attribute")]
         {
             let metadata = self
                 .file
@@ -43,8 +39,6 @@ impl Drop for Temporary {
                 }
             }
         }
-        // Windows cannot unlink an open file. Close it before cleanup on every
-        // error path, including errors from serialization and flushing.
         self.file.take();
         let _ = fs::remove_file(&self.path);
     }
@@ -58,8 +52,6 @@ impl Temporary {
     }
 }
 
-/// What a new save destination inherits from the regular file a workbook was
-/// read from: Unix mode bits and group, without its owner or ACL.
 #[derive(Clone, Copy)]
 pub(crate) struct SourcePermissions {
     #[cfg(unix)]
@@ -69,7 +61,6 @@ pub(crate) struct SourcePermissions {
 }
 
 impl SourcePermissions {
-    /// The permissions of `file`, an open regular file with `metadata`.
     pub(crate) fn new(file: &File, metadata: &Metadata) -> Self {
         #[cfg(unix)]
         {
@@ -89,7 +80,6 @@ impl SourcePermissions {
                 gid: metadata.gid(),
             }
         }
-        // Other platforms create new files with default permissions.
         #[cfg(not(unix))]
         {
             let _ = (file, metadata);
@@ -98,25 +88,15 @@ impl SourcePermissions {
     }
 }
 
-/// A file's mode bits, as a new file in its owning group receives them.
-///
-/// With an access ACL, Linux keeps the ACL's mask in the group mode bits. The
-/// mask only limits the owning group's own entry, which can grant less. A new
-/// file that inherits an access ACL from its directory's default ACL takes its
-/// group mode bits as that ACL's mask, so it keeps the mask; any other new
-/// file takes them as its owning group's permissions.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Mode {
-    /// The mode bits, with the group bits the owning group actually has.
     plain: u32,
-    /// The mode bits, with an access ACL's mask as the group bits.
     masked: u32,
 }
 
 #[cfg(unix)]
 impl From<u32> for Mode {
-    /// The mode of a file without an access ACL.
     fn from(mode: u32) -> Self {
         Self {
             plain: mode,
@@ -127,7 +107,6 @@ impl From<u32> for Mode {
 
 #[cfg(unix)]
 impl Mode {
-    /// The mode bits for `file`, a new file in the owning group.
     fn of(self, file: &File) -> u32 {
         if self.inherited_acl(file) {
             self.masked
@@ -136,14 +115,10 @@ impl Mode {
         }
     }
 
-    /// Whether `file`, a new file, has an access ACL whose mask matters: one
-    /// it inherits from its directory's default ACL.
     fn inherited_acl(self, file: &File) -> bool {
-        // A size query asks only whether the file has an access ACL.
         #[cfg(target_os = "linux")]
         let has_acl =
             self.masked != self.plain && rustix_fs::fgetxattr_query(file, ACCESS_ACL).is_ok();
-        // Elsewhere both modes are the file's mode bits as they are.
         #[cfg(not(target_os = "linux"))]
         let has_acl = {
             let _ = file;
@@ -153,16 +128,9 @@ impl Mode {
     }
 }
 
-/// The extended attribute that holds a Linux file's access ACL.
 #[cfg(target_os = "linux")]
 const ACCESS_ACL: &str = "system.posix_acl_access";
 
-/// The mode of a file with `metadata`. `read_acl` reads the file's access ACL
-/// into a buffer.
-///
-/// A file without an ACL, or on a filesystem without them, keeps its mode. An
-/// ACL that cannot be read leaves the owning group's access unknown, so group
-/// and other bits are cleared.
 #[cfg(target_os = "linux")]
 fn file_mode(
     metadata: &Metadata,
@@ -171,7 +139,6 @@ fn file_mode(
     use rustix::io::Errno;
     use std::os::unix::fs::MetadataExt;
 
-    // No extended attribute value is larger than XATTR_SIZE_MAX (64 KiB).
     let mut value: Vec<u8> = vec![0; 1 << 16];
     match read_acl(&mut value) {
         Ok(len) => effective_mode(metadata.mode(), Some(&value[..len])),
@@ -180,10 +147,6 @@ fn file_mode(
     }
 }
 
-/// The mode of a file with `st_mode`, whose group bits hold the mask of the
-/// access ACL `acl`: its plain group bits are the mask ANDed with the ACL's
-/// entry for the owning group. Without an ACL the mode is unchanged. An ACL
-/// that cannot be parsed clears the group and other bits.
 #[cfg(target_os = "linux")]
 fn effective_mode(st_mode: u32, acl: Option<&[u8]>) -> Mode {
     let Some(acl) = acl else {
@@ -198,10 +161,6 @@ fn effective_mode(st_mode: u32, acl: Option<&[u8]>) -> Mode {
     }
 }
 
-/// The permission bits of the owning group's entry (`ACL_GROUP_OBJ`) in a
-/// `system.posix_acl_access` value: a little-endian version 2, then 8-byte
-/// entries of a tag, permissions and an id. `None` unless the value has that
-/// layout and exactly one such entry.
 #[cfg(target_os = "linux")]
 fn owning_group_entry(acl: &[u8]) -> Option<u32> {
     const VERSION: u32 = 2;
@@ -223,26 +182,13 @@ fn owning_group_entry(acl: &[u8]) -> Option<u32> {
     }
 }
 
-/// Create a new, exclusively named file beside `destination`. On Unix `mode`
-/// supplies the creation mode's permission bits. The OS applies the parent
-/// directory's default ACL or, without one, the process umask.
-///
-/// The hidden name, `.{prefix}.sheetpatch-{pid}-{n}.tmp`, starts with at most
-/// 32 bytes of the destination's file name, up to any colon, so a file left
-/// behind by a killed process can be traced to its workbook.
 fn create_temporary(destination: &Path, mode: Option<u32>) -> Result<Temporary> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let file_name = destination
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    // On Windows a colon starts the name of an alternate data stream: a prefix
-    // with one would write the temporary into a stream of another file, and
-    // removing it would leave that file behind. Every platform cuts there, so
-    // temporary names do not depend on the platform.
     let name = file_name.split(':').next().unwrap_or_default();
-    // Bound the prefix to keep the temporary name short: a valid destination
-    // can already use the filesystem's full name limit.
     let mut end = name.len().min(32);
     while !name.is_char_boundary(end) {
         end -= 1;
@@ -260,8 +206,6 @@ fn create_temporary(destination: &Path, mode: Option<u32>) -> Result<Temporary> 
         if let Some(mode) = mode {
             use std::os::unix::fs::OpenOptionsExt;
 
-            // Set the mode at creation: chmod afterward cannot revoke access
-            // from a process that already opened the temporary file.
             options.mode(mode & 0o777);
         }
         #[cfg(not(unix))]
@@ -280,27 +224,17 @@ fn create_temporary(destination: &Path, mode: Option<u32>) -> Result<Temporary> 
     }
 }
 
-/// The destination's resolved metadata when it already exists.
-///
-/// Symlinks are followed, so a link to a regular file is accepted and later
-/// replaced by the new file. Anything else that already exists (a directory,
-/// FIFO, device, or socket) cannot be replaced by renaming a workbook over
-/// it, so it is rejected before any output is generated. So, on Windows, is
-/// a read-only destination, which a rename refuses to replace.
 fn existing_destination(path: &Path) -> io::Result<Option<Metadata>> {
     let entry = match fs::symlink_metadata(path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    // The rename replaces the directory entry, so its own readonly attribute
-    // decides whether Windows permits the rename.
     #[cfg(windows)]
     let readonly = entry.permissions().readonly();
     let metadata = if entry.is_symlink() {
         match fs::metadata(path) {
             Ok(target) => target,
-            // A dangling link is an existing, non-regular destination.
             Err(error) if error.kind() == io::ErrorKind::NotFound => entry,
             Err(error) => return Err(error),
         }
@@ -323,15 +257,6 @@ fn existing_destination(path: &Path) -> io::Result<Option<Metadata>> {
     Ok(Some(metadata))
 }
 
-/// The permission bits applied to an existing destination's replacement.
-///
-/// The replacement is a new file, so its group is the one new files receive in
-/// that directory unless it can be changed to the destination's group. Group
-/// permission bits are kept only for that group. Other bits are restricted by
-/// the old group bits because its members now fall into that class. These mode
-/// checks do not preserve ACLs or prevent inherited ACL access. Setuid, setgid
-/// and sticky bits are never carried over: writing the contents would clear
-/// setuid and setgid anyway.
 #[cfg(unix)]
 fn replacement_mode(destination_mode: u32, same_group: bool) -> u32 {
     let mode = destination_mode & 0o777;
@@ -342,11 +267,6 @@ fn replacement_mode(destination_mode: u32, same_group: bool) -> u32 {
     }
 }
 
-/// The permission bits applied to the replacement of a destination with
-/// `mode`, once it is known whether the replacement has the destination's
-/// group and whether it inherited an access ACL. In that group it keeps the
-/// mode that a new file there receives (see [`Mode::of`]). In another group
-/// the owning group's actual permissions, not an ACL's mask, limit others.
 #[cfg(unix)]
 fn replacement_bits(mode: Mode, same_group: bool, inherited_acl: bool) -> u32 {
     let mode = if same_group && inherited_acl {
@@ -357,9 +277,6 @@ fn replacement_bits(mode: Mode, same_group: bool, inherited_acl: bool) -> u32 {
     replacement_mode(mode, same_group)
 }
 
-/// Give `file` the group `gid` when the process may, and report whether it
-/// has that group. The result is checked, because some filesystems accept a
-/// group change without applying it.
 #[cfg(unix)]
 fn assign_group(file: &File, gid: u32) -> io::Result<bool> {
     use std::os::unix::fs::{self as unix_fs, MetadataExt};
@@ -368,10 +285,6 @@ fn assign_group(file: &File, gid: u32) -> io::Result<bool> {
         || (unix_fs::fchown(file, None, Some(gid)).is_ok() && file.metadata()?.gid() == gid))
 }
 
-/// Give `file` the permission bits `mode`, unless it already has exactly
-/// those. Some mounts, such as vfat, exFAT or CIFS ones that give every file
-/// one owner and mode, let other users create, write and rename files but
-/// refuse their chmod even when it would change nothing.
 #[cfg(unix)]
 fn set_mode(file: &File, mode: u32) -> io::Result<()> {
     use std::fs::Permissions;
@@ -383,22 +296,16 @@ fn set_mode(file: &File, mode: u32) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 
-/// Create the replacement of `path`, an existing destination with resolved
-/// metadata `destination`, with the destination's group and mode bits before
-/// any contents are written.
 #[cfg(unix)]
 fn create_replacement(path: &Path, destination: &Metadata) -> Result<Temporary> {
     use std::os::unix::fs::MetadataExt;
 
-    // Like the metadata, the ACL is read through symlinks.
     #[cfg(target_os = "linux")]
     let mode = file_mode(destination, |value| {
         rustix_fs::getxattr(path, ACCESS_ACL, value)
     });
     #[cfg(not(target_os = "linux"))]
     let mode = Mode::from(destination.mode());
-    // Owner-only until the replacement has the destination's group, so no
-    // group can open it yet.
     let temp = create_temporary(path, Some(mode.plain & 0o700))?;
     let same_group = assign_group(temp.file(), destination.gid())?;
     let inherited_acl = same_group && mode.inherited_acl(temp.file());
@@ -416,12 +323,6 @@ fn create_replacement(path: &Path, destination: &Metadata) -> Result<Temporary> 
     Ok(temp)
 }
 
-/// Create the temporary file of `path`, a new destination.
-///
-/// On Unix, the source's mode bits supply the creation mode, subject to the
-/// OS's default ACL or umask rules, without setuid, setgid or sticky bits. Like
-/// a replacement, it keeps group mode bits only when it has the source's group,
-/// assigning that group when the process may.
 #[cfg(unix)]
 fn create_new(path: &Path, source: Option<SourcePermissions>) -> Result<Temporary> {
     use std::os::unix::fs::MetadataExt;
@@ -429,9 +330,6 @@ fn create_new(path: &Path, source: Option<SourcePermissions>) -> Result<Temporar
     let Some(source) = source else {
         return create_temporary(path, None);
     };
-    // A file that inherits an access ACL takes the source's mask as its own.
-    // Any other file would grant the mask to its owning group, so it is
-    // discarded unwritten and created with the group's actual permissions.
     let mut temp = create_temporary(path, Some(source.mode.masked & 0o777))?;
     let mode = source.mode.of(temp.file());
     if mode != source.mode.masked {
@@ -442,11 +340,6 @@ fn create_new(path: &Path, source: Option<SourcePermissions>) -> Result<Temporar
     if created.gid() == source.gid {
         return Ok(temp);
     }
-    // The file was created in another group, such as the group of a setgid
-    // directory. Group or other permissions may already have let someone
-    // open it who cannot access the source. Discard it unwritten and start
-    // owner-only before assigning the group. Its mode reflects the OS's
-    // default ACL or umask restrictions.
     let mode = created.mode() & 0o777;
     let temp = if mode & 0o077 == 0 {
         temp
@@ -455,8 +348,6 @@ fn create_new(path: &Path, source: Option<SourcePermissions>) -> Result<Temporar
         create_temporary(path, Some(mode & 0o700))?
     };
     let same_group = assign_group(temp.file(), source.gid)?;
-    // As for a replacement, the source's owning group's actual permissions
-    // limit others in another group.
     let mode = if same_group {
         mode
     } else {
@@ -471,8 +362,6 @@ fn create_new(path: &Path, _: Option<SourcePermissions>) -> Result<Temporary> {
     create_temporary(path, None)
 }
 
-/// Whether `path` ends in a separator or a `.` component. Either makes it name
-/// a directory, although `Path::file_name` ignores both.
 fn names_a_directory(path: &Path) -> bool {
     let separator = |byte: &u8| is_separator(char::from(*byte));
     match path.as_os_str().as_encoded_bytes() {
@@ -482,13 +371,6 @@ fn names_a_directory(path: &Path) -> bool {
     }
 }
 
-/// Make a completed rename durable.
-///
-/// On Unix a rename reaches the disk only when its directory does; syncing
-/// the replacement file alone leaves the new directory entry to the next
-/// filesystem commit. The destination has already been replaced when this
-/// runs, so a failure cannot be reported as a failed save. Errors are ignored:
-/// some filesystems cannot open or sync a directory.
 #[cfg(unix)]
 fn sync_directory(directory: &Path) {
     if let Ok(directory) = File::open(directory) {
@@ -499,19 +381,6 @@ fn sync_directory(directory: &Path) {
 #[cfg(not(unix))]
 fn sync_directory(_: &Path) {}
 
-/// Replace `path` with the output of `serialize`, or leave it untouched.
-///
-/// An existing destination's mode bits are applied to its replacement
-/// before contents are written; on Unix its group is kept too when the process
-/// may assign it, and otherwise group bits are cleared and other bits are
-/// limited to those shared by the original group and others. On Unix a new
-/// destination uses the `source` file's mode bits, under the OS's default ACL
-/// or umask rules and the same group rule, or the default mode when it is
-/// `None`. ACLs are not preserved; inherited ACLs can grant additional access.
-/// On Linux, the group bits of a file with an access ACL hold the ACL's mask.
-/// A new file that inherits an access ACL from its directory keeps that mask;
-/// any other gets the owning group's own entry as limited by the mask.
-/// Setuid, setgid and sticky bits are never applied.
 pub(crate) fn write(
     path: &Path,
     source: Option<SourcePermissions>,
@@ -528,9 +397,6 @@ pub(crate) fn write(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    // Restrict an existing private workbook's replacement before any contents
-    // are written; applying permissions afterward would expose a temporary
-    // copy under the process's default creation permissions.
     let mut temp = match existing_destination(path)? {
         Some(existing) => create_replacement(path, &existing)?,
         None => create_new(path, source)?,
@@ -1534,8 +1400,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    // Windows-only: this clears the readonly attribute, not Unix world-write bits.
-    #[allow(clippy::permissions_set_readonly_false)]
+    #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears readonly attribute")]
     fn failed_saves_remove_readonly_temporary_files() {
         let directory = TempDir::new("readonly");
         let destination = directory.join("book.xlsx");
