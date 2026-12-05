@@ -8,8 +8,8 @@ Public API removals or signature changes require a new major version.
 New `Error` and `SheetVisibility` variants, and new
 `CellContent` and `Error::ProtectedCell` fields, remain compatible because they
 are non-exhaustive. Error message wording is not part of the stable API.
-Keep the stated Rust minimum supported version accurate and explicitly document
-any future increase.
+Keep the stated Rust minimum supported version accurate, and document any
+future increase.
 
 ## Candidate checks
 
@@ -44,39 +44,46 @@ cargo publish --locked --dry-run
 ```
 
 The Windows-target Clippy pass lints `cfg(windows)` code, which a Unix build
-never compiles; it type-checks without linking. The benchmark subset runs every
-correctness check in the harness except the slow sequential-edit comparison and
-does not compare timings; run it with more samples and no operation filter when
-performance claims change. `cargo audit` (from the `cargo-audit` crate) fails on
-vulnerable, unsound, or yanked locked dependencies and reports unmaintained
-crates as warnings; review those warnings, including transitive dependencies in
-both lockfiles. The `cargo +1.88.0` run requires that toolchain to be installed.
+never compiles. It type-checks without linking. The benchmark subset runs every
+correctness check in the benchmark except the slow sequential-edit comparison
+and does not compare timings. Run it with more samples and no operation filter
+when performance claims change. `cargo audit`, from the `cargo-audit` crate,
+fails on vulnerable, unsound, or yanked locked dependencies and reports
+unmaintained crates as warnings. Review those warnings, including transitive
+dependencies in both lockfiles. The `cargo +1.88.0` run requires that toolchain to be installed.
 The nightly rustfmt run checks the Google Rust Style Guide's import grouping and
 macro-matcher formatting, whose rustfmt options are unstable; it requires
 `rustup toolchain install nightly-2026-10-22 --profile minimal --component rustfmt`.
 
 GitHub CI repeats these checks. It runs for pull requests, pushes to `main` and
 `v*` tags, manual dispatch, and a weekly schedule. A newer push to a pull request
-cancels the superseded run; runs for `main`, tags, schedules, and manual dispatch
-always complete. The aggregate `CI` job requires formatting, including the
-nightly rustfmt import check, both Clippy passes, and documentation; tests with
-stable Rust on Linux, macOS, and Windows and with Rust 1.88.0 on Linux; the
-release build, benchmark correctness checks, packaging, publishing dry run, and
-tests, installation, and JSON inspection of the extracted package; the
-LibreOffice interoperability check; randomized property tests and bounded
-fuzzing; and dependency audits of both lockfiles. Weekly scheduled runs repeat
-the audits, extend the property and fuzz checks, and retain performance and
-peak-memory measurements. Manual runs also record performance.
+cancels the superseded run. Runs for `main`, tags, schedules, and manual dispatch
+always complete. The aggregate `CI` job requires these checks to pass:
 
-The fuzz runner and reproducible local commands are documented in README.md.
-Retain the property/fuzz seed and any failure artifacts. When performance
-changes, compare stable baseline and candidate binaries on the same quiet host
-with `scripts/benchmark.py`; shared CI runner timings are history, not an
-acceptance threshold.
+- formatting, including the nightly rustfmt import check, both Clippy passes,
+  and documentation
+- tests with stable Rust on Linux, macOS, and Windows, and with Rust 1.88.0 on
+  Linux
+- the release build, benchmark correctness checks, packaging, publishing dry
+  run, and tests, installation, and JSON inspection of the extracted package
+- the LibreOffice interoperability check
+- randomized property tests and bounded fuzzing
+- dependency audits of both lockfiles
+
+Weekly scheduled runs repeat the audits, extend the property and fuzz checks,
+and retain performance and peak-memory measurements. Manual runs also record
+performance.
+
+README.md documents the fuzz runner and reproducible local commands. Retain the
+property and fuzz seed and any failure artifacts. When performance changes,
+compare stable baseline and candidate binaries on the same quiet host with
+`scripts/benchmark.py`. Shared CI runner timings are history, not an acceptance
+threshold.
 
 `cargo package` verifies the extracted distributable, including both the library
-and CLI. Inspect `cargo package --list` to ensure source, tests, fixtures, README,
-license, and release notes are present and local build artifacts are excluded.
+and CLI. Inspect `cargo package --list` to check that source, tests, fixtures,
+README, license, and release notes are present and local build artifacts are
+excluded.
 Test and install the extracted package, as CI does, rather than relying only
 on the source checkout:
 
@@ -133,6 +140,6 @@ an earlier candidate does not carry over.
 4. Tag that same commit `v1.2.0` and attach the changelog to the GitHub release.
 5. Confirm the published crate installs with
    `cargo install sheetpatch --version 1.2.0 --locked`, reports
-   `sheetpatch 1.2.0`, and that its docs.rs documentation builds successfully.
+   `sheetpatch 1.2.0`, and that its docs.rs documentation builds.
 
 Preparing the package does not publish it, create a release, or run remote CI.
