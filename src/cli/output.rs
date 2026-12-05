@@ -3,9 +3,6 @@ use sheetpatch::{CellContent, CellRange, CellRef, CellValue, WorksheetView};
 use std::fmt::{self, Display, Formatter};
 use std::io::{self, Write};
 
-// Skip entire blocks of plain text before decoding individual characters.
-// Escaped characters are ASCII or a C1 control encoded as C2 80 through C2 9F.
-// Looking one byte ahead also detects a control split across blocks.
 fn plain_json_prefix(value: &str) -> usize {
     let bytes = value.as_bytes();
     let mut prefix = 0;
@@ -186,8 +183,6 @@ fn write_json_cell(
     match &content.value {
         CellValue::Text(text) | CellValue::Error(text) => write_json_string(output, text)?,
         CellValue::Blank => output.write_all(b"null")?,
-        // Numbers are finite and displayed without exponents, and booleans as
-        // true or false, so both display as JSON literals.
         value => write!(output, "{value}")?,
     }
     output.write_all(b",\"formula\":")?;
@@ -206,13 +201,10 @@ fn write_json_cell(
 pub(super) struct CellOutput<'sheet> {
     pub(super) sheet: &'sheet str,
     pub(super) json: bool,
-    /// `cells` includes addresses and types, and omits formatting-only cells.
     pub(super) records: bool,
     pub(super) escape: Escape,
 }
 
-/// Write one cell's output. `cells` output skips formatting-only cells, and
-/// JSON output separates objects with commas after the first.
 pub(super) fn write_cell(
     output: &mut impl Write,
     cell: CellRef,
@@ -245,8 +237,6 @@ pub(super) fn write_cell(
     }
 }
 
-/// The length of the stored text that a cell's output repeats: its value and,
-/// in JSON, its formula. Escaping only lengthens it, so this is a lower bound.
 fn stored_len(content: &CellContent, json: bool) -> usize {
     let value = match &content.value {
         CellValue::Text(text) | CellValue::Error(text) => text.len(),
@@ -259,8 +249,6 @@ fn stored_len(content: &CellContent, json: bool) -> usize {
     value.saturating_add(formula)
 }
 
-/// Bounds both formatted bytes and buffer growth. A cell that exceeds the
-/// remaining budget is rolled back and streamed after validation instead.
 struct PrefixBuffer<'buffer> {
     bytes: &'buffer mut Vec<u8>,
     budget: usize,
@@ -323,11 +311,6 @@ fn buffer_cell(
     Ok(None)
 }
 
-/// Validate every requested value before emitting any output. While
-/// validating, buffer complete cells up to `budget` formatted bytes;
-/// only the cells after that prefix are read a second time. A cell whose
-/// stored text would exceed the budget ends the prefix before it is formatted,
-/// and formatting or escaping that exceeds it rolls back that cell's output.
 pub(super) fn write_read_cells(
     view: &WorksheetView<'_>,
     ranges: &[CellRange],
@@ -347,8 +330,6 @@ pub(super) fn write_read_cells(
     )
 }
 
-/// Buffer complete cells and validate the rest before writing. On overflow,
-/// retain just the first unbuffered address and the iterator over its suffix.
 pub(super) fn write_cells<I>(
     view: &WorksheetView<'_>,
     mut cells: I,
