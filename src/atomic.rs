@@ -21,7 +21,10 @@ impl Drop for Temporary {
             return;
         }
         #[cfg(windows)]
-        #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears readonly attribute")]
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows: clears readonly attribute"
+        )]
         {
             let metadata = self
                 .file
@@ -1400,7 +1403,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears readonly attribute")]
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows: clears readonly attribute"
+    )]
     fn failed_saves_remove_readonly_temporary_files() {
         let directory = TempDir::new("readonly");
         let destination = directory.join("book.xlsx");

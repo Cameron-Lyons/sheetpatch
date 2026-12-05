@@ -9,7 +9,10 @@ use std::ffi::OsStr;
 use std::fmt::Display;
 use std::{fs, iter};
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/libreoffice.xlsx");
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/libreoffice.xlsx"
+);
 const MAIN_NAMESPACE: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const OFFICE_NAMESPACE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -287,12 +290,20 @@ fn terminal_reads_escape_stored_controls_but_json_stays_exact() {
         .unwrap();
     workbook.save(&path).unwrap();
     let path = path.to_str().unwrap();
-    for (terminal, expected) in [(false, "x\r\u{9b}2J\u{7f}\ty\n"), (true, "x\\u{d}\\u{9b}2J\\u{7f}\ty\n")] {
+    for (terminal, expected) in [
+        (false, "x\r\u{9b}2J\u{7f}\ty\n"),
+        (true, "x\\u{d}\\u{9b}2J\\u{7f}\ty\n"),
+    ] {
         let mut output = Vec::new();
         run(&args(&["get", path, "Notes", "A2"]), &mut output, terminal).unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), expected);
         let mut output = Vec::new();
-        run(&args(&["cells", path, "Notes", "A2"]), &mut output, terminal).unwrap();
+        run(
+            &args(&["cells", path, "Notes", "A2"]),
+            &mut output,
+            terminal,
+        )
+        .unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             format!("A2\ttext\t{expected}")
@@ -300,7 +311,12 @@ fn terminal_reads_escape_stored_controls_but_json_stays_exact() {
     }
     for command in ["get", "cells"] {
         let mut json = Vec::new();
-        run(&args(&[command, "--json", path, "Notes", "A2"]), &mut json, true).unwrap();
+        run(
+            &args(&[command, "--json", path, "Notes", "A2"]),
+            &mut json,
+            true,
+        )
+        .unwrap();
         assert!(
             String::from_utf8(json)
                 .unwrap()
@@ -518,11 +534,24 @@ fn indexed_output_replays_only_values_after_its_buffered_prefix() {
 fn terminal_lists_escape_every_control_in_sheet_names() {
     let directory = common::TempDir::new();
     let path = directory.join("names.xlsx");
-    fs::write(&path, named_sheets(&["Two&#10;Lines", "Tab&#9;Name", "CR&#13;", "CSI&#x9b;2J", "Plain"])).unwrap();
+    fs::write(
+        &path,
+        named_sheets(&[
+            "Two&#10;Lines",
+            "Tab&#9;Name",
+            "CR&#13;",
+            "CSI&#x9b;2J",
+            "Plain",
+        ]),
+    )
+    .unwrap();
     let path = path.to_str().unwrap();
     for (terminal, expected) in [
         (false, "Two\nLines\nTab\tName\nCR\r\nCSI\u{9b}2J\nPlain\n"),
-        (true, "Two\\u{a}Lines\nTab\\u{9}Name\nCR\\u{d}\nCSI\\u{9b}2J\nPlain\n"),
+        (
+            true,
+            "Two\\u{a}Lines\nTab\\u{9}Name\nCR\\u{d}\nCSI\\u{9b}2J\nPlain\n",
+        ),
     ] {
         let mut output = Vec::new();
         run(&args(&["list", path]), &mut output, terminal).unwrap();
@@ -778,7 +807,10 @@ fn missing_worksheet_names_are_bounded_like_other_tokens() {
     let expected = format!("worksheet not found: \"{}\"… (1000 bytes)", "Y".repeat(256));
     for failure in [
         Failure::Workbook(sheetpatch::Error::SheetNotFound(name.clone())),
-        Failure::Context("Patch line 1".into(), sheetpatch::Error::SheetNotFound(name.clone())),
+        Failure::Context(
+            "Patch line 1".into(),
+            sheetpatch::Error::SheetNotFound(name.clone()),
+        ),
     ] {
         let message = failure.to_string();
         assert!(message.ends_with(&expected), "{message}");
