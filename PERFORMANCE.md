@@ -7,14 +7,14 @@ guards use direct membership checks for small collections of edits or ranges.
 Larger batches exclude ranges outside the edited cells' bounding rectangle
 before allocating a sweep index. Table-header guards coalesce the rows that
 headers span and test the edits in those rows against every header in one row
-sweep, so overlapping headers do not repeat work for each table; current header
+sweep, so overlapping headers do not repeat work for each table. Current header
 values are read through the edit's own worksheet index and compared one at a
 time. A worksheet's tables are resolved only by a batch that changes it, after
 its edits are planned and before the edited XML is written. Table targets are
-normalized against the worksheet's directory once, so spellings that differ
-only in letter case, escapes of unreserved characters, or dot segments share
-one resolution, and each distinct table part is decompressed and parsed once
-per workbook, even when several worksheets relate to it. Inserted cells resolve
+normalized against the worksheet's directory once. Spellings that differ only
+in letter case, escapes of unreserved characters, or dot segments share one
+resolution. Each distinct table part is decompressed and parsed once per
+workbook, even when several worksheets relate to it. Inserted cells resolve
 their row's default style once, while column defaults remain specific to each
 column. Row defaults are validated only when needed.
 Indexed ZIP/sheet lookup and cached decompression avoid repeated archive scans,
@@ -58,25 +58,24 @@ characters appends Excel escapes directly to the output buffer. The
 shared-string table is decompressed and parsed once per workbook, and
 concurrent first uses wait for that load. The outcome is kept even when the
 table is damaged, so later reads and edits neither parse it again nor change
-its error; only a transient failure, such as a refused allocation, is not kept,
+its error. Only a transient failure, such as a refused allocation, is not kept,
 so the next call loads the table again. Within one call, such as a batch edit
 and its table header checks or one pass of a cell iterator, a table that cannot
 be loaded is tried at most once. The pass compares a count of failed loads
 rather than keeping state of its own, which would slow the loops that decode
-cells. Entries are decoded directly into one text buffer with
-a 32-bit end offset per entry, rather than one allocation per string, and their
-Excel escapes are decoded in place. An entry whose markup does not fit the
-buffer's spare capacity is read to a temporary string first, so the buffer
-grows exactly as it would for pushing each decoded entry whole; otherwise only
-an entry whose XML holds a reference, CDATA, a comment, a processing
-instruction or a carriage return allocates while it decodes, as does one that
-cannot be decoded, for its error. An inline string's first decoded text run
-becomes its value without another copy.
-Prepared worksheet views reuse a validated index across reads, with retention
-controlled by the view's lifetime; single-cell reads avoid allocating a batch
-result. Simple scalar payloads borrow the validated XML
-instead of allocating a temporary string before parsing a number, boolean,
-date, or shared-string index. CLI `cells` traverses indexed records directly,
+cells. Entries are decoded into one text buffer with a 32-bit end offset per
+entry, rather than one allocation per string, and their Excel escapes are
+decoded in place. An entry whose markup does not fit the buffer's spare
+capacity is read to a temporary string first, so the buffer grows exactly as it
+would for pushing each decoded entry whole. Otherwise, an entry allocates while
+it decodes only if its XML holds a reference, CDATA, a comment, a processing
+instruction or a carriage return. An entry that cannot be decoded also
+allocates, for its error. An inline string's first decoded text run becomes its
+value without another copy.
+Prepared worksheet views reuse a validated index across reads and hold it until
+the view is dropped. Single-cell reads avoid allocating a batch result. Simple
+scalar payloads borrow the validated XML instead of allocating a temporary
+string before parsing a number, boolean, date, or shared-string index. CLI `cells` traverses indexed records directly,
 without collecting addresses or searching for them again. CLI `get` and
 `WorksheetView::range_contents` reuse their row and column positions as they
 visit each address in a rectangle. CLI reads buffer up to 4 MiB of
@@ -102,19 +101,20 @@ its gap.
 
 Replacement parts keep their member's compression method. Deflated ones are
 recompressed with Deflate level 4, the fastest level that keeps lazy matching.
-A deflated replacement larger than 2 MiB is compressed in fixed 1 MiB segments,
-each ending with a sync flush so that together they form one stream, on up to
-eight threads by default including the calling thread, and never more than
-`std::thread::available_parallelism` or the segment count. Its bytes do not
-depend on the thread count and are up to about 0.25% larger than a single
-stream's. Applications saving workbooks concurrently can cap each workbook's
-workers with `book.set_compression_threads(NonZeroUsize::new(1))`, importing
+A deflated replacement larger than 2 MiB is compressed in fixed 1 MiB segments.
+Each segment ends with a sync flush so that together they form one stream. By
+default up to eight threads compress the segments, including the calling
+thread, and never more than `std::thread::available_parallelism` or the segment
+count. The output bytes do not depend on the thread count and are up to about
+0.25% larger than a single stream's. Applications saving workbooks concurrently
+can cap each workbook's compression threads with
+`book.set_compression_threads(NonZeroUsize::new(1))`, importing
 `std::num::NonZeroUsize`. The cap applies to every normal and compact save,
-including streams; `None` restores automatic selection, and
+including streams. `None` restores automatic selection, and
 `compression_threads()` reports the configured cap. This setting does not
-change saved bytes or pending edits. Where a thread cannot be started, for example under a
-limit on the user's processes, the calling thread compresses its segments
-instead. Untouched parts keep their original compressed bytes.
+change saved bytes or pending edits. Where a thread cannot be started, for
+example under a limit on the user's processes, the calling thread compresses
+its segments instead. Untouched parts keep their original compressed bytes.
 
 Run the dependency-free benchmark with:
 
@@ -122,9 +122,10 @@ Run the dependency-free benchmark with:
 SHEETPATCH_BENCH_SAMPLES=7 cargo bench --locked --bench editing
 ```
 
-The harness independently checks expected worksheet XML and untouched compressed
-ZIP parts before measuring, and compares sequential edits, batching, streaming,
-compaction, batch reads, prepared reads, and unchanged batches. It also exercises
+Before measuring, the benchmark uses the tests' separate ZIP reader to check
+expected worksheet XML and untouched compressed ZIP parts. It compares
+sequential edits, batching, streaming, compaction, batch reads, prepared reads,
+and unchanged batches. It also exercises
 wide rows, unfamiliar cell extensions, shared strings, new-row insertion,
 multiple worksheets, bulk edits across thousands of tables, row-style inheritance,
 and text requiring many Excel escapes.
@@ -144,7 +145,7 @@ Use `SHEETPATCH_BENCH_CASES` to select comma-separated cases
 (`narrow_10000`, `narrow_50000`, `guarded`, `wide`, `opaque`, `shared_strings`,
 `insertion`, `multisheet`, `tables`, `row_style`, `control_text`, `read_paths`, `empty_rows`) and
 `SHEETPATCH_BENCH_OPERATIONS` to select exact operation names printed by the
-harness. For example:
+benchmark. For example:
 
 ```sh
 SHEETPATCH_BENCH_CASES=narrow_50000 \
@@ -164,16 +165,17 @@ The script measures a 16-column `get` range with 15 blank columns, numeric
 and shared-string whole-sheet reads, shared strings exported as JSON, a
 large-sheet save, and row insertions.
 Untimed warmups validate read output, edits, ZIP
-checksums, and untouched records. Each CLI measurement runs in a fresh worker;
-fixture generation and Python startup are excluded, while the native time
-wrapper's startup/exit overhead is included. Native time measures the CLI's
+checksums, and untouched records. Each CLI measurement runs in a fresh worker.
+Fixture generation and Python startup are excluded, while the native time
+wrapper's startup and exit overhead is included. Native time measures the CLI's
 peak RSS without Python's inherited memory footprint. Use `--time PATH` or
-`SHEETPATCH_TIME` when the executable lives elsewhere. Comparisons alternate binary order
-on the same host and include raw samples, variability, executable hashes, and
-candidate/baseline ratios. Weekly and manually dispatched CI runs retain
-library timings, CLI memory results, and compiler/runner details for 90 days.
-Use a quiet host for acceptance decisions: shared CI runners are useful for
-history, but their noise is unsuitable for a hard performance gate.
+`SHEETPATCH_TIME` when the `time` executable is elsewhere. Comparisons
+alternate binary order on the same host and include raw samples, variability,
+executable hashes, and candidate-to-baseline ratios. Weekly and manually
+dispatched CI runs retain library timings, CLI memory results, and compiler and
+runner details for 90 days.
+Use a quiet host for acceptance decisions. Shared CI runner timings are useful
+as history, but they vary too much for a hard performance gate.
 
 ### Prepared-read measurements
 
@@ -239,8 +241,8 @@ machines.
 | Opening with a 63 MiB `workbook.xml` | 3.2 GiB | 66 MiB |
 | CLI `set` of one cell in an 800,000-cell, 36 MB worksheet | 1,031 ms, 405 MiB | 390 ms, 217 MiB |
 
-Worksheet parsing alone was about 40-49% faster and index construction 44-55%
-faster. Recompressing replacement parts at Deflate level 4 instead of the default
+Worksheet parsing alone was about 40 to 49% faster and index construction 44 to
+55% faster. Recompressing replacement parts at Deflate level 4 instead of the default
 level 6, in 1 MiB segments on several threads for parts over 2 MiB, made saving
 an edited worksheet about 3 times faster for a 0.7 MB worksheet and 5 to 17
 times faster for worksheets of 3.5 to 42 MB, with recompressed parts within 0.6%
