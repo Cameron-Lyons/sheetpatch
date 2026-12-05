@@ -25,7 +25,6 @@ fn args(values: &[&str]) -> Vec<OsString> {
         .collect()
 }
 
-/// A workbook of empty worksheets with the given XML-escaped names.
 fn named_sheets(names: &[&str]) -> Vec<u8> {
     let sheets: String = names
         .iter()
@@ -200,18 +199,16 @@ fn json_escaping_handles_utf8_across_block_boundaries() {
 fn terminal_output_escapes_controls_and_other_output_is_exact() {
     let escaped = |value: &dyn Display, escape| Escaped { value, escape }.to_string();
     let text = "a\u{1b}]0;title\u{7}\u{1b}[2J\tb\nc\r\0\u{7f}\u{85}\u{9b}\u{a0}é😀";
-    assert_eq!(escaped(&text, Escape::values(/* terminal: */ false)), text);
-    assert_eq!(escaped(&text, Escape::names(/* terminal: */ false)), text);
+    assert_eq!(escaped(&text, Escape::values(false)), text);
+    assert_eq!(escaped(&text, Escape::names(false)), text);
     assert_eq!(
-        escaped(&text, Escape::values(/* terminal: */ true)),
+        escaped(&text, Escape::values(true)),
         "a\\u{1b}]0;title\\u{7}\\u{1b}[2J\tb\nc\\u{d}\\u{0}\\u{7f}\\u{85}\\u{9b}\u{a0}é😀"
     );
-    // Names are listed one per line, so tabs and line feeds are escaped too.
     assert_eq!(
-        escaped(&text, Escape::names(/* terminal: */ true)),
+        escaped(&text, Escape::names(true)),
         "a\\u{1b}]0;title\\u{7}\\u{1b}[2J\\u{9}b\\u{a}c\\u{d}\\u{0}\\u{7f}\\u{85}\\u{9b}\u{a0}é😀"
     );
-    // Values use their own display; only text and error tokens hold controls.
     for (value, expected) in [
         (CellValue::Number(-0.5), "-0.5"),
         (CellValue::Number(1e21), "1000000000000000000000"),
@@ -220,14 +217,8 @@ fn terminal_output_escapes_controls_and_other_output_is_exact() {
         (CellValue::Blank, ""),
         (CellValue::Text("x\ty\u{1b}".into()), "x\ty\\u{1b}"),
     ] {
-        assert_eq!(
-            escaped(&value, Escape::values(/* terminal: */ true)),
-            expected
-        );
-        assert_eq!(
-            escaped(&value, Escape::values(/* terminal: */ false)),
-            value.to_string()
-        );
+        assert_eq!(escaped(&value, Escape::values(true)), expected);
+        assert_eq!(escaped(&value, Escape::values(false)), value.to_string());
     }
 }
 
@@ -235,8 +226,6 @@ fn terminal_output_escapes_controls_and_other_output_is_exact() {
 fn terminal_diagnostics_escape_paths_and_workbook_metadata() {
     let directory = common::TempDir::new();
     let path = directory.join("invalid.xlsx");
-    // The sheet name decodes to an ANSI clear-screen sequence. Omitting
-    // its relationship id puts that name into a package-discovery error.
     let mut parts = common::payloads(&named_sheets(&["_x001B_[2Jspoofed"]));
     let workbook = parts.get_mut("xl/workbook.xml").unwrap();
     let xml = String::from_utf8(workbook.clone()).unwrap();
@@ -252,12 +241,7 @@ fn terminal_diagnostics_escape_paths_and_workbook_metadata() {
     )
     .unwrap();
     let mut output = Vec::new();
-    let failure = run(
-        &args(&["list", path.to_str().unwrap()]),
-        &mut output,
-        /* terminal: */ false,
-    )
-    .unwrap_err();
+    let failure = run(&args(&["list", path.to_str().unwrap()]), &mut output, false).unwrap_err();
     assert!(output.is_empty());
     assert!(failure.to_string().contains("\u{1b}[2Jspoofed"));
     for failure in [
@@ -271,13 +255,13 @@ fn terminal_diagnostics_escape_paths_and_workbook_metadata() {
         ),
     ] {
         let mut plain = Vec::new();
-        write_failure(&mut plain, &failure, /* terminal: */ false).unwrap();
+        write_failure(&mut plain, &failure, false).unwrap();
         assert_eq!(
             String::from_utf8(plain).unwrap(),
             format!("sheetpatch: {failure}\n")
         );
         let mut terminal = Vec::new();
-        write_failure(&mut terminal, &failure, /* terminal: */ true).unwrap();
+        write_failure(&mut terminal, &failure, true).unwrap();
         let terminal = String::from_utf8(terminal).unwrap();
         assert!(terminal.contains("\\u{1b}"), "{terminal:?}");
         assert!(
@@ -289,7 +273,7 @@ fn terminal_diagnostics_escape_paths_and_workbook_metadata() {
     }
     let failure = Failure::Usage("expected INPUT\tOUTPUT".into());
     let mut terminal = Vec::new();
-    write_failure(&mut terminal, &failure, /* terminal: */ true).unwrap();
+    write_failure(&mut terminal, &failure, true).unwrap();
     assert_eq!(
         String::from_utf8(terminal).unwrap(),
         format!("sheetpatch: {failure}\n")
@@ -330,7 +314,7 @@ fn terminal_reads_escape_stored_controls_but_json_stays_exact() {
         run(
             &args(&[command, "--json", path, "Notes", "A2"]),
             &mut json,
-            /* terminal: */ true,
+            true,
         )
         .unwrap();
         assert!(
@@ -344,9 +328,6 @@ fn terminal_reads_escape_stored_controls_but_json_stays_exact() {
 
 #[test]
 fn read_output_does_not_depend_on_the_buffer_budget() {
-    // Every scalar type, formulas with and without a cached value, a
-    // formatting-only cell, a missing cell, controls, and text long enough
-    // that the budget can end the buffered prefix before or after a cell.
     let long = "long ".repeat(12);
     let sheet = format!(
         "<worksheet xmlns='{MAIN_NAMESPACE}'><sheetData>\
@@ -398,8 +379,6 @@ fn read_output_does_not_depend_on_the_buffer_budget() {
                     write_read_cells(&view, &ranges, budget, &mut output, format()).unwrap();
                     assert_eq!(output, expected, "budget {budget}");
                 }
-                // A malformed value after any buffered prefix still
-                // prevents all output.
                 let mut invalid = ranges.clone();
                 invalid.push(cell("B3").into());
                 for budget in [0, expected.len() / 2, usize::MAX] {
@@ -416,8 +395,6 @@ fn read_output_does_not_depend_on_the_buffer_budget() {
 
 #[test]
 fn buffered_read_output_stops_before_stored_text_over_the_budget() {
-    // Records the length of each write. The buffered prefix is written
-    // with one write_all, so it is the first write.
     struct Writes(Vec<usize>);
     impl Write for Writes {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -443,8 +420,6 @@ fn buffered_read_output_stops_before_stored_text_over_the_budget() {
     let workbook = Workbook::from_bytes(common::stored_archive(&entries)).unwrap();
     let view = workbook.prepare_sheet("Data").unwrap();
     let cell = |address: &str| address.parse::<CellRef>().unwrap();
-    // Long text in either format, and a long formula, which only JSON
-    // output repeats. Plain output of C1 fits.
     for (cells, json, buffered) in [
         ([cell("A1"), cell("B1")], false, false),
         ([cell("A1"), cell("B1")], true, false),
@@ -465,7 +440,6 @@ fn buffered_read_output_stops_before_stored_text_over_the_budget() {
                 prefix <= 200,
                 "{cells:?} json={json}: prefix of {prefix} bytes"
             );
-            // Output that fits is the prefix, and any closing bracket.
             assert_eq!(output.0.len() == 1 + usize::from(json), buffered);
         }
     }
@@ -584,12 +558,7 @@ fn terminal_lists_escape_every_control_in_sheet_names() {
         assert_eq!(String::from_utf8(output).unwrap(), expected);
     }
     let mut json = Vec::new();
-    run(
-        &args(&["list", "--json", path]),
-        &mut json,
-        /* terminal: */ true,
-    )
-    .unwrap();
+    run(&args(&["list", "--json", path]), &mut json, true).unwrap();
     let json = String::from_utf8(json).unwrap();
     assert!(
         json.starts_with("[{\"name\":\"Two\\nLines\",\"path\":"),
@@ -605,7 +574,7 @@ fn workbooks_are_not_written_to_a_terminal() {
         vec!["set", FIXTURE, "-", "Data", "A1", "text", "x"],
     ] {
         let mut output = Vec::new();
-        match run(&args(&command), &mut output, /* terminal: */ true) {
+        match run(&args(&command), &mut output, true) {
             Err(Failure::Invalid { message, .. }) => {
                 assert!(message.contains("terminal"), "{message}");
             }
@@ -637,12 +606,7 @@ fn output_failures_are_returned_without_panicking() {
         vec!["list", FIXTURE],
         vec!["list", "--json", FIXTURE],
     ] {
-        // `main` ends text output quietly when its reader closed the pipe.
-        match run(
-            &args(&command),
-            &mut FailedWriter,
-            /* terminal: */ false,
-        ) {
+        match run(&args(&command), &mut FailedWriter, false) {
             Err(Failure::Output(error)) => {
                 assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
             }
@@ -657,12 +621,7 @@ fn output_failures_are_returned_without_panicking() {
         vec!["set", FIXTURE, "-", "Data", "A1", "text", "x"],
         vec!["patch", FIXTURE, "-", patch.to_str().unwrap()],
     ] {
-        // A truncated workbook is a failure, even behind a closed pipe.
-        match run(
-            &args(&command),
-            &mut FailedWriter,
-            /* terminal: */ false,
-        ) {
+        match run(&args(&command), &mut FailedWriter, false) {
             Err(failure @ Failure::Context(_, sheetpatch::Error::Io(_))) => {
                 assert_eq!(failure.exit_code(), 1);
                 assert_eq!(
@@ -677,7 +636,6 @@ fn output_failures_are_returned_without_panicking() {
 
 #[test]
 fn refused_edits_name_the_last_patch_line_for_their_protected_cell() {
-    // D1 of the fixture's Data worksheet holds a formula.
     let mut workbook =
         Workbook::from_bytes(include_bytes!("../../tests/fixtures/libreoffice.xlsx").to_vec())
             .unwrap();
@@ -692,17 +650,13 @@ fn refused_edits_name_the_last_patch_line_for_their_protected_cell() {
     );
     let locations = |patch: &str| read_patch(patch.as_bytes(), "test").unwrap().lines;
     let line = |patch: &str| locations(patch).line_for(&protected);
-    // The last line for the worksheet and cell supplied the applied value.
     assert_eq!(
         line(
             "Data\tD1\ttext\tfirst\nData\tD10\tnumber\t1\nData\td1\ttext\tlast\nOther\tD1\tblank\n"
         ),
         Some(3)
     );
-    // D10 and the same cell on another worksheet are other targets.
     assert_eq!(line("Other\tD1\tblank\nData\tD10\tnumber\t1\n"), None);
-    // Only protected-cell refusals have a line, even when another error's
-    // message names a cell that a line targets.
     let rows = locations("Data\tA1\ttext\tx\n");
     for error in [
         sheetpatch::Error::Unsupported("worksheet \"Data\": A1 contains a formula".into()),
@@ -712,8 +666,6 @@ fn refused_edits_name_the_last_patch_line_for_their_protected_cell() {
     ] {
         assert_eq!(rows.line_for(&error), None, "{error}");
     }
-    // A missing worksheet is reported at the first line naming it, even
-    // when a later line repeats its first target.
     let rows = locations(
         "Data\tD1\tnumber\t1\nZ\tA1\ttext\tx\nA\tB2\tblank\nZ\ta1\tblank\nZ\tC3\tblank\n",
     );
@@ -864,7 +816,6 @@ fn missing_worksheet_names_are_bounded_like_other_tokens() {
         assert!(message.ends_with(&expected), "{message}");
         assert_eq!(failure.exit_code(), 1);
     }
-    // Short names are quoted in full, as the library quotes them.
     let short = || sheetpatch::Error::SheetNotFound("Data \"2\"".into());
     assert_eq!(Failure::Workbook(short()).to_string(), short().to_string());
 }

@@ -96,10 +96,8 @@ impl FromStr for CellRef {
 }
 
 impl CellRef {
-    // The longest address, `XFD1048576`.
     const MAX_LEN: usize = 10;
 
-    // Writes the A1 address to the start of `buffer`, returning its length.
     fn encode(self, buffer: &mut [u8]) -> usize {
         let mut column = self.column;
         let mut letters = [0u8; 3];
@@ -126,8 +124,6 @@ impl CellRef {
     }
 }
 
-// Formats an ASCII address built on the stack, honoring width, fill, and
-// alignment like a string.
 fn pad_ascii(f: &mut Formatter<'_>, bytes: &[u8]) -> fmt::Result {
     f.pad(str::from_utf8(bytes).map_err(|_| fmt::Error)?)
 }
@@ -392,8 +388,6 @@ impl Iterator for CellRangeIter {
     fn nth(&mut self, n: usize) -> Option<CellRef> {
         let cell = self.next?;
         let n = n as u64;
-        // Check before adding the offset, so an out-of-range skip exhausts
-        // the iterator without overflowing. A surviving offset fits in the grid.
         if n >= self.remaining() {
             self.next = None;
             return None;
@@ -474,9 +468,6 @@ pub enum CellValue {
 
 impl CellValue {
     pub(crate) fn validate(&self) -> Result<()> {
-        // Excel stores error cells as one of a fixed set of codes. Other
-        // spellings, even plausible typos such as `#DIV/0`, display as a
-        // different error. Reads stay lenient for codes added in the future.
         const ERROR_VALUES: [&str; 17] = [
             "#NULL!",
             "#DIV/0!",
@@ -500,8 +491,6 @@ impl CellValue {
             Self::Number(number) if !number.is_finite() => {
                 Err(Error::InvalidValue("numbers must be finite".into()))
             }
-            // Characters XML 1.0 forbids are written as Excel `_xHHHH_` escapes,
-            // so any text a cell can hold, including text read back, is valid.
             Self::Text(text)
                 if text.len() > 32_767 && text.encode_utf16().take(32_768).count() > 32_767 =>
             {
@@ -729,9 +718,6 @@ impl Display for CellValue {
     }
 }
 
-// Pads `text` to the formatter's width with its fill and alignment (left by
-// default, as for strings), but ignores precision, which `Formatter::pad`
-// would apply by truncating the text.
 fn pad_whole(f: &mut Formatter<'_>, text: &str) -> fmt::Result {
     use std::fmt::Write as _;
 
@@ -814,7 +800,6 @@ impl<T: Into<CellValue>> From<Option<T>> for CellValue {
     }
 }
 
-/// 2^53: every integer up to this magnitude has an exact `f64` representation.
 const MAX_EXACT_INTEGER: u64 = 1 << 53;
 
 fn inexact_integer(integer: impl Display) -> Error {

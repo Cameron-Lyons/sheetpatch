@@ -1,7 +1,6 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-// API checks from the Google Rust Style Guide and the Rust API Guidelines.
 #![warn(
     clippy::exhaustive_enums,
     clippy::exhaustive_structs,
