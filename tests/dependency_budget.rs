@@ -20,21 +20,31 @@ const ALLOWED_DEPENDENCIES: &[&str] = &["crc32fast", "flate2", "memchr", "quick-
 /// Linux-only direct dependencies (`target.'cfg(target_os = "linux")'`).
 const ALLOWED_LINUX_DEPENDENCIES: &[&str] = &["rustix"];
 
+fn manifest() -> String {
+    // Windows checkouts may use CRLF; normalize so fixtures and parsers agree.
+    MANIFEST.replace("\r\n", "\n")
+}
+
 #[test]
 fn direct_dependencies_match_the_allowlist() {
-    assert_eq!(check_dependency_budget(MANIFEST), Ok(()));
+    assert_eq!(check_dependency_budget(&manifest()), Ok(()));
 }
 
 #[test]
 fn dependency_feature_pins_stay_minimal() {
-    assert_eq!(check_feature_pins(MANIFEST), Ok(()));
+    assert_eq!(check_feature_pins(&manifest()), Ok(()));
 }
 
 #[test]
 fn allowlist_rejects_an_extra_direct_dependency() {
     // Reproduces the class of mistake in 0b098fb / 1ed086d / 5784cd3: a new
     // crate appears in [dependencies] inside a feature commit, with no budget.
-    let mutated = MANIFEST.replacen("memchr = \"2.8\"\n", "memchr = \"2.8\"\nserde = \"1\"\n", 1);
+    let source = manifest();
+    let mutated = source.replacen("memchr = \"2.8\"\n", "memchr = \"2.8\"\nserde = \"1\"\n", 1);
+    assert_ne!(
+        mutated, source,
+        "the serde insertion must change the manifest"
+    );
     let error = check_dependency_budget(&mutated).expect_err("extra root dependency");
     assert!(
         error.contains("root [dependencies]"),
@@ -50,7 +60,7 @@ fn allowlist_rejects_an_extra_direct_dependency() {
 fn feature_pins_reject_unpinned_flate2() {
     // Reproduces dropping the pure-Rust compression pin (default flate2 can
     // select a C zlib backend through its default features).
-    let mutated = MANIFEST.replace(
+    let mutated = manifest().replace(
         "flate2 = { version = \"1.1\", default-features = false, features = [\"rust_backend\"] }",
         "flate2 = \"1.1\"",
     );
@@ -63,12 +73,23 @@ fn feature_pins_reject_unpinned_flate2() {
 
 #[test]
 fn budget_rejects_dev_dependencies() {
-    let mutated = format!("{MANIFEST}\n[dev-dependencies]\nserde = \"1\"\n");
+    let mutated = format!("{}\n[dev-dependencies]\nserde = \"1\"\n", manifest());
     let error = check_dependency_budget(&mutated).expect_err("dev-dependencies");
     assert!(
         error.contains("[dev-dependencies]"),
         "error should name the forbidden table: {error}"
     );
+}
+
+#[test]
+fn crlf_manifests_still_reject_an_extra_dependency() {
+    // Windows checkouts often store Cargo.toml with CRLF. The allowlist probe
+    // must still mutate and fail after normalization.
+    let crlf = MANIFEST.replace('\n', "\r\n");
+    let normalized = crlf.replace("\r\n", "\n");
+    let mutated = normalized.replacen("memchr = \"2.8\"\n", "memchr = \"2.8\"\nserde = \"1\"\n", 1);
+    assert_ne!(mutated, normalized, "CRLF fixtures must still be mutable");
+    check_dependency_budget(&mutated).expect_err("extra root dependency under CRLF");
 }
 
 fn check_dependency_budget(manifest: &str) -> Result<(), String> {
