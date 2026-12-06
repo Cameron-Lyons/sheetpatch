@@ -10,7 +10,8 @@
 //! [`ALLOWED_LINUX_DEPENDENCIES`], keep the feature pins below, and update the
 //! "Dependencies and checks" section of README.md.
 
-const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+use std::fs;
+use std::path::PathBuf;
 
 const LINUX_DEPENDENCIES: &str = "[target.'cfg(target_os = \"linux\")'.dependencies]";
 
@@ -21,8 +22,21 @@ const ALLOWED_DEPENDENCIES: &[&str] = &["crc32fast", "flate2", "memchr", "quick-
 const ALLOWED_LINUX_DEPENDENCIES: &[&str] = &["rustix"];
 
 fn manifest() -> String {
-    // Windows checkouts may use CRLF; normalize so fixtures and parsers agree.
-    MANIFEST.replace("\r\n", "\n")
+    // `cargo package` rewrites Cargo.toml into [dependencies.name] tables.
+    // Prefer Cargo.toml.orig when present so the budget sees the authored form.
+    // Normalize CRLF so Windows checkouts and fixtures share one parser.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = {
+        let orig = dir.join("Cargo.toml.orig");
+        if orig.is_file() {
+            orig
+        } else {
+            dir.join("Cargo.toml")
+        }
+    };
+    fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+        .replace("\r\n", "\n")
 }
 
 #[test]
@@ -83,10 +97,12 @@ fn budget_rejects_dev_dependencies() {
 
 #[test]
 fn crlf_manifests_still_reject_an_extra_dependency() {
-    // Windows checkouts often store Cargo.toml with CRLF. The allowlist probe
-    // must still mutate and fail after normalization.
-    let crlf = MANIFEST.replace('\n', "\r\n");
+    // Build a CRLF fixture from LF text so the probe works on Windows checkouts
+    // whose on-disk Cargo.toml is already CRLF.
+    let lf = manifest();
+    let crlf = lf.replace('\n', "\r\n");
     let normalized = crlf.replace("\r\n", "\n");
+    assert_eq!(normalized, lf, "CRLF normalization must round-trip to LF");
     let mutated = normalized.replacen("memchr = \"2.8\"\n", "memchr = \"2.8\"\nserde = \"1\"\n", 1);
     assert_ne!(mutated, normalized, "CRLF fixtures must still be mutable");
     check_dependency_budget(&mutated).expect_err("extra root dependency under CRLF");
