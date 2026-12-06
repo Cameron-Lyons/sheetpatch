@@ -30,6 +30,7 @@ strip = true
 
 [lints.clippy]
 absolute_paths = "warn"
+allow_attributes_without_reason = "warn"
 enum_glob_use = "warn"
 wildcard_imports = "warn"
 format_push_string = "warn"
