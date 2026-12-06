@@ -11,19 +11,40 @@ const RELEASE_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/RELE
 const README_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
 const FUZZ_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/Cargo.lock"));
 
+fn normalize(text: &str) -> String {
+    // Windows checkouts may use CRLF; normalize before newline-sensitive checks.
+    text.replace("\r\n", "\n")
+}
+
+fn cargo_toml() -> String {
+    normalize(CARGO_TOML)
+}
+
+fn release_md() -> String {
+    normalize(RELEASE_MD)
+}
+
+fn readme_md() -> String {
+    normalize(README_MD)
+}
+
+fn fuzz_lock() -> String {
+    normalize(FUZZ_LOCK)
+}
+
 #[test]
 fn release_notes_match_cargo_toml_versions() {
-    assert_eq!(check_release_notes(CARGO_TOML, RELEASE_MD), Ok(()));
+    assert_eq!(check_release_notes(&cargo_toml(), &release_md()), Ok(()));
 }
 
 #[test]
 fn readme_dependency_line_matches_package_version() {
-    assert_eq!(check_readme_dependency(CARGO_TOML, README_MD), Ok(()));
+    assert_eq!(check_readme_dependency(&cargo_toml(), &readme_md()), Ok(()));
 }
 
 #[test]
 fn fuzz_lock_sheetpatch_version_matches_package() {
-    assert_eq!(check_fuzz_lock(CARGO_TOML, FUZZ_LOCK), Ok(()));
+    assert_eq!(check_fuzz_lock(&cargo_toml(), &fuzz_lock()), Ok(()));
 }
 
 #[test]
@@ -35,7 +56,7 @@ fn stale_next_release_blurb_is_rejected() {
         "The next release is 1.2.0, which adds cell iterators and a\n",
         "compression thread limit.\n",
     );
-    let error = check_release_notes(CARGO_TOML, stale).expect_err("stale next-release blurb");
+    let error = check_release_notes(&cargo_toml(), stale).expect_err("stale next-release blurb");
     assert!(
         error.contains("next release"),
         "error should name the forbidden phrasing: {error}"
@@ -44,9 +65,9 @@ fn stale_next_release_blurb_is_rejected() {
 
 #[test]
 fn mismatched_publication_version_is_rejected() {
-    let version = package_version(CARGO_TOML).expect("package version");
-    let wrong = RELEASE_MD.replace(&version, "0.0.0");
-    let error = check_release_notes(CARGO_TOML, &wrong).expect_err("mismatched version");
+    let version = package_version(&cargo_toml()).expect("package version");
+    let wrong = release_md().replace(&version, "0.0.0");
+    let error = check_release_notes(&cargo_toml(), &wrong).expect_err("mismatched version");
     assert!(
         error.contains("0.0.0") || error.contains(&version),
         "error should name the version drift: {error}"
