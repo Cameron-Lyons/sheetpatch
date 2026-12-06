@@ -1,15 +1,18 @@
 # Releasing sheetpatch
 
 The 1.x series keeps the documented scalar editing and preservation API in
-README.md stable. The next release is 1.2.0, which adds cell iterators and a
-compression thread limit while retaining Rust 1.88 as the minimum supported
-version. Formula calculation and structural editing remain outside its scope.
-Public API removals or signature changes require a new major version.
-New `Error` and `SheetVisibility` variants, and new
-`CellContent` and `Error::ProtectedCell` fields, remain compatible because they
-are non-exhaustive. Error message wording is not part of the stable API.
+README.md stable. Formula calculation and structural editing remain outside its
+scope. Public API removals or signature changes require a new major version.
+New `Error` and `SheetVisibility` variants, and new `CellContent` and
+`Error::ProtectedCell` fields, remain compatible because they are
+non-exhaustive. Error message wording is not part of the stable API.
 Keep the stated Rust minimum supported version accurate, and document any
 future increase.
+
+Hardcoded package versions in the commands and publication steps below must
+match `version` in Cargo.toml. Do not describe "the next release" here with a
+feature blurb: that goes stale the moment the version ships. Record what a
+release adds in CHANGELOG.md instead.
 
 ## Candidate checks
 
