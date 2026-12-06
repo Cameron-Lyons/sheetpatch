@@ -6,10 +6,12 @@
 //! already-published release. These tests require publication/command versions
 //! to match Cargo.toml and forbid that stale "next release" phrasing.
 
+use std::fs;
+use std::path::PathBuf;
+
 const CARGO_TOML: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
 const RELEASE_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/RELEASE.md"));
 const README_MD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
-const FUZZ_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/Cargo.lock"));
 
 fn normalize(text: &str) -> String {
     // Windows checkouts may use CRLF; normalize before newline-sensitive checks.
@@ -17,6 +19,15 @@ fn normalize(text: &str) -> String {
 }
 
 fn cargo_toml() -> String {
+    // Prefer the authored manifest when `cargo package` rewrote Cargo.toml.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let orig = dir.join("Cargo.toml.orig");
+    if orig.is_file() {
+        return normalize(
+            &fs::read_to_string(&orig)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", orig.display())),
+        );
+    }
     normalize(CARGO_TOML)
 }
 
@@ -28,8 +39,16 @@ fn readme_md() -> String {
     normalize(README_MD)
 }
 
-fn fuzz_lock() -> String {
-    normalize(FUZZ_LOCK)
+fn fuzz_lock() -> Option<String> {
+    // fuzz/ is a separate workspace and is not included in the published
+    // package, so this check runs only in a full source checkout.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/Cargo.lock");
+    path.is_file()
+        .then(|| {
+            fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()))
+        })
+        .map(|text| normalize(&text))
 }
 
 #[test]
@@ -44,7 +63,10 @@ fn readme_dependency_line_matches_package_version() {
 
 #[test]
 fn fuzz_lock_sheetpatch_version_matches_package() {
-    assert_eq!(check_fuzz_lock(&cargo_toml(), &fuzz_lock()), Ok(()));
+    let Some(lock) = fuzz_lock() else {
+        return;
+    };
+    assert_eq!(check_fuzz_lock(&cargo_toml(), &lock), Ok(()));
 }
 
 #[test]
