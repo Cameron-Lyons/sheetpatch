@@ -32,23 +32,41 @@ const LIB_WARNS: &[&str] = &[
     "missing_debug_implementations",
 ];
 
+fn cargo_toml() -> String {
+    // Windows checkouts may use CRLF; normalize so fixtures and parsers agree.
+    CARGO_TOML.replace("\r\n", "\n")
+}
+
+fn lib_rs() -> String {
+    LIB_RS.replace("\r\n", "\n")
+}
+
+fn main_rs() -> String {
+    MAIN_RS.replace("\r\n", "\n")
+}
+
 #[test]
 fn cargo_toml_keeps_the_style_guide_clippy_table() {
-    assert_eq!(check_cargo_clippy_table(CARGO_TOML), Ok(()));
+    assert_eq!(check_cargo_clippy_table(&cargo_toml()), Ok(()));
 }
 
 #[test]
 fn library_and_binary_keep_their_api_lints() {
-    assert_eq!(check_lib_lints(LIB_RS), Ok(()));
-    assert_eq!(check_main_lints(MAIN_RS), Ok(()));
+    assert_eq!(check_lib_lints(&lib_rs()), Ok(()));
+    assert_eq!(check_main_lints(&main_rs()), Ok(()));
 }
 
 #[test]
 fn missing_cargo_clippy_lint_is_rejected() {
     // Reproduces deleting a style-guide lint entry during "cleanup", the
     // same class of edit that removed the table's rationale comments in #40.
-    let table = clippy_table(CARGO_TOML).expect("clippy table");
-    let mutated = CARGO_TOML.replacen(table, &table.replace("absolute_paths = \"warn\"\n", ""), 1);
+    let source = cargo_toml();
+    let table = clippy_table(&source).expect("clippy table");
+    let mutated = source.replacen(table, &table.replace("absolute_paths = \"warn\"\n", ""), 1);
+    assert_ne!(
+        mutated, source,
+        "removing absolute_paths must change Cargo.toml"
+    );
     let error = check_cargo_clippy_table(&mutated).expect_err("removed absolute_paths");
     assert!(
         error.contains("absolute_paths"),
@@ -58,7 +76,12 @@ fn missing_cargo_clippy_lint_is_rejected() {
 
 #[test]
 fn missing_forbid_unsafe_is_rejected() {
-    let mutated = LIB_RS.replace("#![forbid(unsafe_code)]\n", "");
+    let source = lib_rs();
+    let mutated = source.replace("#![forbid(unsafe_code)]\n", "");
+    assert_ne!(
+        mutated, source,
+        "removing forbid(unsafe_code) must change lib.rs"
+    );
     let error = check_lib_lints(&mutated).expect_err("removed forbid(unsafe_code)");
     assert!(
         error.contains("forbid(unsafe_code)"),
@@ -114,9 +137,11 @@ fn clippy_table(manifest: &str) -> Result<&str, String> {
 }
 
 fn table_body<'a>(manifest: &'a str, header: &str) -> Result<&'a str, String> {
-    let start = manifest
-        .find(header)
-        .ok_or_else(|| format!("Cargo.toml is missing {header}; restore the style-guide Clippy table from commit 27d325f"))?;
+    let start = manifest.find(header).ok_or_else(|| {
+        format!(
+            "Cargo.toml is missing {header}; restore the style-guide Clippy table from commit 27d325f"
+        )
+    })?;
     let after = &manifest[start + header.len()..];
     let end = after
         .find("\n[")
@@ -127,7 +152,9 @@ fn table_body<'a>(manifest: &'a str, header: &str) -> Result<&'a str, String> {
 
 fn warn_attribute<'a>(source: &'a str, path: &str) -> Result<&'a str, String> {
     let start = source.find("#![warn(").ok_or_else(|| {
-        format!("{path} is missing a #![warn(...)] attribute; restore the API lint list from commit 27d325f")
+        format!(
+            "{path} is missing a #![warn(...)] attribute; restore the API lint list from commit 27d325f"
+        )
     })?;
     let after = &source[start..];
     let end = after.find(")]").ok_or_else(|| {
