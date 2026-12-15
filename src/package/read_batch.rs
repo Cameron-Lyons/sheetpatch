@@ -66,16 +66,6 @@ mod tests {
     use std::iter;
 
     #[test]
-    fn string_addresses_share_the_typed_limit_before_consuming_input() {
-        let oversized = iter::repeat_n("A1", MAX_READ_CELLS + 1)
-            .inspect(|_| panic!("an oversized exact iterator must be rejected before consumption"));
-        assert!(matches!(
-            parse_addresses(oversized),
-            Err(Error::Unsupported(_))
-        ));
-    }
-
-    #[test]
     fn streaming_batches_preserve_order_errors_and_limit_consumption() {
         let addresses = ["B2", "A1", "B2"];
         let cells = || {

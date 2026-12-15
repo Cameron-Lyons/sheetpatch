@@ -4,7 +4,7 @@ use super::sheet::Sheet;
 use super::worksheet_view::WorksheetView;
 use crate::archive::{self, Archive, PartChanges, PartData};
 use crate::atomic::{self, SourcePermissions};
-use crate::worksheet::{self, PreparedWorksheet, ReadError, SharedStrings, protection};
+use crate::worksheet::{self, PreparedWorksheet, RangeSweep, ReadError, SharedStrings, protection};
 use crate::{CellContent, CellEdit, CellRange, CellRef, CellValue, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Debug, Formatter};
@@ -1109,16 +1109,6 @@ impl Workbook {
     }
 }
 
-// From `row` on, each column from `first_column` to `last_column` is inside
-// `delta` more table headers.
-#[derive(Clone, Copy)]
-struct HeaderEvent {
-    row: u32,
-    first_column: u16,
-    last_column: u16,
-    delta: i32,
-}
-
 // The edits inside any table header, once each and in edit order, so that
 // overlapping headers keep the read and refusal order of ordinary worksheet
 // batches. A package can relate many tables with overlapping headers, and the
@@ -1173,58 +1163,13 @@ fn header_cells<'a>(
         candidates.retain(|&(cell, _)| headers.iter().any(|header| header.contains(cell)));
         return candidates;
     }
-    // Each header counts once in its columns, from its first row to its last.
-    let mut events: Vec<HeaderEvent> = Vec::with_capacity(headers.len() * 2);
+    let mut sweep = RangeSweep::with_capacity(headers.len());
     for header in headers {
         let (first, last) = (header.first(), header.last());
-        events.push(HeaderEvent {
-            row: first.row,
-            first_column: first.column,
-            last_column: last.column,
-            delta: 1,
-        });
-        events.push(HeaderEvent {
-            row: last.row + 1,
-            first_column: first.column,
-            last_column: last.column,
-            delta: -1,
-        });
+        sweep.add_range(first.row, last.row, first.column, last.column);
     }
-    events.sort_unstable_by_key(|event| event.row);
-    // Fenwick indexes are one-based columns. A header also updates the slot
-    // after its last column, which is one past the grid's final column.
-    let mut active = vec![0i32; usize::from(CellRef::MAX_COLUMN) + 2];
-    let mut position = 0;
-    // Candidates are visited in edit order. The events of every row up to a
-    // candidate's own are applied before its column is counted.
-    candidates.retain(|&(cell, _)| {
-        while position < events.len() && events[position].row <= cell.row {
-            let HeaderEvent {
-                first_column,
-                last_column,
-                delta,
-                ..
-            } = events[position];
-            for (column, delta) in [
-                (usize::from(first_column), delta),
-                (usize::from(last_column) + 1, -delta),
-            ] {
-                let mut index = column;
-                while index < active.len() {
-                    active[index] += delta;
-                    index += index & index.wrapping_neg();
-                }
-            }
-            position += 1;
-        }
-        let mut count = 0;
-        let mut index = usize::from(cell.column);
-        while index > 0 {
-            count += active[index];
-            index &= index - 1;
-        }
-        count > 0
-    });
+    sweep.finish();
+    candidates.retain(|&(cell, _)| sweep.contains(cell));
     candidates
 }
 

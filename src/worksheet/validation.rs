@@ -78,7 +78,7 @@ fn validate_payload_element(
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct GuardEvent {
+struct SweepEvent {
     row: u32,
     first_column: u16,
     last_column: u16,
@@ -86,9 +86,9 @@ pub(super) struct GuardEvent {
 }
 
 // Sorting integer row coordinates with a radix pass keeps large collections of
-// formula/merged ranges linear in the worksheet size. A small Fenwick tree then
-// tests each edited column against active ranges in at most 15 steps.
-pub(super) fn sort_guard_events(events: &mut Vec<GuardEvent>) {
+// ranges linear in the worksheet size. A small Fenwick tree then tests each
+// edited column against active ranges in at most 15 steps.
+fn sort_sweep_events(events: &mut Vec<SweepEvent>) {
     if events.len() < 2 {
         return;
     }
@@ -115,6 +115,83 @@ pub(super) fn sort_guard_events(events: &mut Vec<GuardEvent>) {
             counts[bucket] += 1;
         }
         mem::swap(events, &mut scratch);
+    }
+}
+
+/// Sweeps axis-aligned cell rectangles with a Fenwick tree over one-based
+/// columns so row-major queries test membership in at most 15 steps.
+pub(crate) struct RangeSweep {
+    events: Vec<SweepEvent>,
+    active: Vec<i32>,
+    position: usize,
+}
+
+impl RangeSweep {
+    pub(crate) fn with_capacity(rectangles: usize) -> Self {
+        Self {
+            events: Vec::with_capacity(rectangles * 2),
+            active: Vec::new(),
+            position: 0,
+        }
+    }
+
+    pub(crate) fn add_range(
+        &mut self,
+        first_row: u32,
+        last_row: u32,
+        first_column: u16,
+        last_column: u16,
+    ) {
+        if first_row <= last_row && first_column <= last_column {
+            self.events.push(SweepEvent {
+                row: first_row,
+                first_column,
+                last_column,
+                delta: 1,
+            });
+            self.events.push(SweepEvent {
+                row: last_row + 1,
+                first_column,
+                last_column,
+                delta: -1,
+            });
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub(crate) fn finish(&mut self) {
+        sort_sweep_events(&mut self.events);
+        // Fenwick indexes are one-based columns. A range also updates the slot
+        // after its last column, which is one past the grid's final column.
+        self.active = vec![0i32; usize::from(CellRef::MAX_COLUMN) + 2];
+        self.position = 0;
+    }
+
+    pub(crate) fn contains(&mut self, cell: CellRef) -> bool {
+        while self.position < self.events.len() && self.events[self.position].row <= cell.row {
+            let event = self.events[self.position];
+            for (column, delta) in [
+                (usize::from(event.first_column), event.delta),
+                (usize::from(event.last_column) + 1, -event.delta),
+            ] {
+                let mut index = column;
+                while index < self.active.len() {
+                    self.active[index] += delta;
+                    index += index & index.wrapping_neg();
+                }
+            }
+            self.position += 1;
+        }
+        let mut count = 0;
+        let mut index = usize::from(cell.column);
+        while index > 0 {
+            count += self.active[index];
+            index &= index - 1;
+        }
+        count > 0
     }
 }
 
@@ -180,77 +257,23 @@ pub(super) fn validate_ranges(
     if relevant_count == 0 {
         return Ok(());
     }
-    let mut events = Vec::with_capacity(relevant_count * if merged { 4 } else { 2 });
-    let mut add_range = |first_row, last_row, first_column, last_column| {
-        if first_row <= last_row && first_column <= last_column {
-            events.push(GuardEvent {
-                row: first_row,
-                first_column,
-                last_column,
-                delta: 1,
-            });
-            events.push(GuardEvent {
-                row: last_row + 1,
-                first_column,
-                last_column,
-                delta: -1,
-            });
-        }
-    };
+    let mut sweep = RangeSweep::with_capacity(relevant_count * if merged { 2 } else { 1 });
     for range in relevant_ranges {
+        let (first, last) = (range.first(), range.last());
         if merged {
             // The anchor remains editable; the rest of its rectangle does not.
-            add_range(
-                range.first().row,
-                range.first().row,
-                range.first().column + 1,
-                range.last().column,
-            );
-            add_range(
-                range.first().row + 1,
-                range.last().row,
-                range.first().column,
-                range.last().column,
-            );
+            sweep.add_range(first.row, first.row, first.column + 1, last.column);
+            sweep.add_range(first.row + 1, last.row, first.column, last.column);
         } else {
-            add_range(
-                range.first().row,
-                range.last().row,
-                range.first().column,
-                range.last().column,
-            );
+            sweep.add_range(first.row, last.row, first.column, last.column);
         }
     }
-    if events.is_empty() {
+    if sweep.is_empty() {
         return Ok(());
     }
-    sort_guard_events(&mut events);
-    // Fenwick indexes are one-based columns. A range also updates the slot
-    // after its last column, which is one past the grid's final column.
-    let mut active = vec![0i32; usize::from(CellRef::MAX_COLUMN) + 2];
-    let mut position = 0;
+    sweep.finish();
     for &cell in cells.keys() {
-        while position < events.len() && events[position].row <= cell.row {
-            let event = events[position];
-            for (column, delta) in [
-                (event.first_column as usize, event.delta),
-                (event.last_column as usize + 1, -event.delta),
-            ] {
-                let mut index = column;
-                while index < active.len() {
-                    active[index] += delta;
-                    index += index & index.wrapping_neg();
-                }
-            }
-            position += 1;
-        }
-        let mut count = 0;
-        let mut index = cell.column as usize;
-        while index > 0 {
-            count += active[index];
-            index &= index - 1;
-        }
-        if count > 0 {
+        if sweep.contains(cell) {
             return Err(violation(cell));
         }
     }
