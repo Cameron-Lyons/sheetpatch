@@ -113,6 +113,12 @@ impl Error {
     // inside the crate rather than through a public `From` implementation.
     // Its limit on namespace bindings in scope refuses well-formed XML, like
     // the nesting limit, so that is unsupported rather than malformed.
+    //
+    // Since 0.43, `quick_xml::Error`'s Display is a short label for several
+    // variants (`ill-formed XML`, `syntax error`, …); the identifying detail
+    // lives on the nested error that `source` returns. Prefer that detail so
+    // attribute entity failures still name the entity, matching the policy
+    // that attribute values keep quick-xml's messages.
     pub(crate) fn xml(error: quick_xml::Error) -> Self {
         match error {
             quick_xml::Error::Namespace(NamespaceError::TooManyBindings(limit)) => {
@@ -120,7 +126,12 @@ impl Error {
                     "more than {limit} XML namespace declarations on open elements"
                 ))
             }
-            error => Self::Xml(error.to_string()),
+            error => {
+                let message = StdError::source(&error)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| error.to_string());
+                Self::Xml(message)
+            }
         }
     }
 
